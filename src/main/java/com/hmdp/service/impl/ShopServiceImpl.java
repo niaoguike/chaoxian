@@ -7,7 +7,7 @@ import com.hmdp.dto.Result;
 import com.hmdp.entity.Shop;
 import com.hmdp.mapper.ShopMapper;
 import com.hmdp.service.IShopService;
-import com.hmdp.utils.CacheClient;
+import com.hmdp.cache.ShopMultiLevelCache;
 import com.hmdp.utils.SystemConstants;
 import org.springframework.data.geo.Distance;
 import org.springframework.data.geo.GeoResult;
@@ -17,10 +17,11 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.domain.geo.GeoReference;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import javax.annotation.Resource;
 import java.util.*;
-import java.util.concurrent.TimeUnit;
 
 import static com.hmdp.utils.RedisConstants.*;
 
@@ -40,29 +41,35 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
     private StringRedisTemplate stringRedisTemplate;
 
     @Resource
-    private CacheClient cacheClient;
+    private ShopMultiLevelCache shopCache;
 
+    /**
+     * 多级缓存查询：L1 Caffeine → 布隆过滤器 → L2 Redis → 互斥锁回源 DB。
+     */
     @Override
     public Result queryById(Long id) {
-        // 解决缓存穿透
-        Shop shop = cacheClient
-                .queryWithPassThrough(CACHE_SHOP_KEY, id, Shop.class, this::getById, CACHE_SHOP_TTL, TimeUnit.MINUTES);
-
-        // 互斥锁解决缓存击穿
-        // Shop shop = cacheClient
-        //         .queryWithMutex(CACHE_SHOP_KEY, id, Shop.class, this::getById, CACHE_SHOP_TTL, TimeUnit.MINUTES);
-
-        // 逻辑过期解决缓存击穿
-        // Shop shop = cacheClient
-        //         .queryWithLogicalExpire(CACHE_SHOP_KEY, id, Shop.class, this::getById, 20L, TimeUnit.SECONDS);
-
+        Shop shop = shopCache.get(id, this::getById);
         if (shop == null) {
             return Result.fail("店铺不存在！");
         }
-        // 7.返回
         return Result.ok(shop);
     }
 
+    /**
+     * 新增店铺：事务提交后再写入布隆过滤器，避免回滚导致过滤器中出现“幽灵 ID”。
+     */
+    @Override
+    @Transactional
+    public Result saveShop(Shop shop) {
+        save(shop);
+        Long id = shop.getId();
+        afterCommit(() -> shopCache.onCreated(id));
+        return Result.ok(id);
+    }
+
+    /**
+     * 更新店铺：先更新 DB，事务提交后删除 Redis 与各节点 L1。
+     */
     @Override
     @Transactional
     public Result update(Shop shop) {
@@ -72,12 +79,25 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
         }
         // 1.更新数据库
         updateById(shop);
-        // 2.删除缓存
-        org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
-            new org.springframework.transaction.support.TransactionSynchronization() {
-                @Override public void afterCommit() { stringRedisTemplate.delete(CACHE_SHOP_KEY + id); }
-            });
+        // 2.事务提交后失效多级缓存
+        afterCommit(() -> shopCache.evict(id));
         return Result.ok();
+    }
+
+    /**
+     * 在当前事务提交后执行；无事务上下文时立即执行。
+     */
+    private static void afterCommit(Runnable action) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            action.run();
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                action.run();
+            }
+        });
     }
 
     @Override

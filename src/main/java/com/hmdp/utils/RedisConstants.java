@@ -11,6 +11,11 @@ public class RedisConstants {
     public static final Long CACHE_SHOP_TTL = 30L;
     public static final String CACHE_SHOP_KEY = "cache:shop:";
 
+    /** 店铺 ID 布隆过滤器（Redisson RBloomFilter，跨节点共享） */
+    public static final String SHOP_BLOOM_KEY = "bloom:shop";
+    /** 店铺 L1 本地缓存失效广播频道（Redis Pub/Sub） */
+    public static final String CACHE_SHOP_INVALIDATE_TOPIC = "topic:cache:shop:invalidate";
+
     public static final String LOCK_SHOP_KEY = "lock:shop:";
     public static final Long LOCK_SHOP_TTL = 10L;
 

@@ -82,6 +82,11 @@
             <artifactId>hutool-all</artifactId>
             <version>5.7.17</version>
         </dependency>
+        <!--caffeine：L1 进程内本地缓存（版本由 spring-boot-dependencies 管理，兼容 Java 8）-->
+        <dependency>
+            <groupId>com.github.ben-manes.caffeine</groupId>
+            <artifactId>caffeine</artifactId>
+        </dependency>
         <!--redisson-->
         <dependency>
             <groupId>org.redisson</groupId>
